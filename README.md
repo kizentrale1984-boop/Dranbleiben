@@ -1,0 +1,29 @@
+# Dranbleiben
+
+Eine kleine Web-App, um Verzicht (zum Beispiel Kaffee) und Sport (zum Beispiel Liegestütze) festzuhalten. Ohne Werbung, ohne Tracking, ohne Konto.
+
+## Bedienung
+
+- **Verzicht:** Über das Plus anlegen. Die App zählt die Tage. Bei einem Rückfall „Rückfall eintragen“ antippen. Jeder Versuch bleibt als Balken stehen und lässt sich durch Antippen ändern.
+- **Sport:** Über das Plus anlegen und auswählen, was gemessen wird (Anzahl, Dauer, Strecke, Gewicht). Training mit Sätzen oder Stoppuhr eintragen. Diagramme gibt es nach Einheiten, Wochen und Monaten.
+- **Sicherung:** Schild-Symbol auf der Seite „Heute“. Dort lässt sich sichern und wiederherstellen.
+
+## Daten und Datenschutz
+
+- Alle Einträge liegen nur im Browser des Geräts (IndexedDB). In diesem Repository stehen keine persönlichen Daten.
+- Werden die Browserdaten für die Adresse github.io gelöscht, sind die Einträge weg. Dann hilft nur eine Sicherung.
+- Sicherungsdateien sind nicht verschlüsselt und gehören nicht in dieses Repository.
+- Andere Apps unter derselben github.io-Adresse teilen sich technisch denselben Speicherbereich.
+- Keine fremden Dienste, keine Bibliotheken. Die Schrift „Bricolage Grotesque“ liegt lokal bei (Lizenz: `schrift-lizenz.txt`).
+
+## Grenzen
+
+- Die App zählt ganze Kalendertage, keine Stunden.
+- „Reduzieren“ (zum Beispiel höchstens eine Tasse am Tag) gibt es noch nicht.
+- Sie ersetzt keine ärztliche Hilfe bei Abhängigkeit.
+
+## Stand
+
+Version 1.0 vom 21. Dezember 2026: erste Fassung.
+
+Bei jeder neuen Version die Nummer in `app.js` (VERSION) und in `sw.js` (CACHE) erhöhen.
