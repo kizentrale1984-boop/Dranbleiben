@@ -1,7 +1,7 @@
 'use strict';
 /* Dranbleiben – Verzicht und Sport festhalten.
    Alle Daten bleiben auf dem Gerät (IndexedDB). Es wird nichts ins Internet gesendet. */
-const VERSION = '1.0';
+const VERSION = '1.1';
 const FORMAT = 1;                    // Datenformat, für spätere Erweiterungen
 const DRAFT = 'dranbleiben-entwurf'; // angefangenes Training
 
@@ -66,6 +66,16 @@ function ask(title, text, yes, danger) {
   });
 }
 
+function choose(title, text, opts) {
+  return new Promise(res => {
+    const done = v => { d.close(); d.remove(); res(v); };
+    const d = h('dialog', { 'aria-label': title }, h('div', null, h('h2', null, title), h('p', null, text),
+      opts.map(([v, l, c]) => h('button', { type: 'button', class: 'btn ' + c, onclick: () => done(v) }, l)),
+      h('button', { type: 'button', class: 'btn', onclick: () => done(null) }, 'Abbrechen')));
+    d.addEventListener('cancel', e => { e.preventDefault(); done(null); });
+    document.body.append(d); d.showModal();
+  });
+}
 /* ---------- Speicher ---------- */
 let S = { format: FORMAT, items: [] };
 let M = { changed: 0, saved: 0, auto: null }; // Stand der Sicherung
@@ -157,8 +167,8 @@ function vInfo(i) {
   return { now, n, best: max(all), line, total: sum(all), avg: old.length ? sum(old) / old.length : null };
 }
 const logText = (i, l) => measures(i).filter(k => MEASURE[k].get(l)).map(k => MEASURE[k].full(MEASURE[k].get(l))).join(', ') || 'Erledigt';
-const RISK = /alkohol|bier|wein|schnaps|vodka|wodka|whisk|benzo|diazepam|valium|tavor|lorazepam|beruhigung|schlaftablet|schlafmittel|opio|opiat|heroin|tramadol|tilidin|oxycod|fentanyl|morphi|ghb|gbl|lyrica|pregabalin|schmerzmittel|schmerztablet/i;
-const riskNote = () => h('div', { class: 'note' }, h('p', null, h('b', null, 'Wichtig: '), 'Bei starker Abhängigkeit von Alkohol, Beruhigungs-, Schlaf- oder starken Schmerzmitteln kann plötzliches Aufhören lebensgefährlich sein. Sprich vorher mit einem Arzt. Bei Krampfanfall, Verwirrtheit oder starkem Zittern: 112.'));
+const RISK = /kratom|alkohol|bier|wein|schnaps|vodka|wodka|whisk|benzo|diazepam|valium|tavor|lorazepam|beruhigung|schlaftablet|schlafmittel|opio|opiat|heroin|tramadol|tilidin|oxycod|fentanyl|morphi|ghb|gbl|lyrica|pregabalin|schmerzmittel|schmerztablet/i;
+const riskNote = () => h('div', { class: 'note' }, h('p', null, h('b', null, 'Wichtig: '), 'Bei starker Abhängigkeit von Alkohol, Beruhigungs-, Schlaf- oder Schmerzmitteln oder Kratom kann plötzliches Aufhören sehr belastend bis lebensgefährlich sein. Sprich vorher mit einem Arzt. Bei Krampfanfall, Verwirrtheit oder starkem Zittern: 112.'));
 
 /* ---------- Bausteine ---------- */
 let internal = 0;
@@ -264,9 +274,10 @@ function pAnlegen(type, item) {
         })))];
 }
 function pVerzicht(i) {
-  const f = vInfo(i), m = max(i.tries.map(len)) || 1;
-  const rec = i.tries.find(t => len(t) === m && t.end);
-  const bars = [...i.tries].reverse().map(t => {
+  const f = vInfo(i), many = i.tries.length > 12, shown = [...i.tries].reverse().slice(0, many && !showAll ? 10 : undefined);
+  const m = max(shown.map(len)) || 1, best = max(i.tries.map(len));
+  const rec = i.tries.find(t => len(t) === best && t.end);
+  const bars = shown.map(t => {
     const n = len(t), pct = n / m * 100, on = pct >= 16, lab = nf(n), r = t === rec && i.tries.length > 1 && pct > 45 && h('span', null, 'Rekord');
     return h('button', { type: 'button', class: 'try' + (t.end ? '' : ' now'), 'aria-label': `${tage(n)}, ${t.end ? `${dShort(t.start)} bis ${dShort(t.end)}` : 'läuft seit ' + dShort(t.start)}. Bearbeiten`, onclick: () => go(`/i/${i.id}/v/${t.id}`) },
       h('div', { class: 'l' }, h('b', null, t.end ? `${dShort(t.start)} bis ${dShort(t.end)}` : 'seit ' + dShort(t.start)), h('span', null, t.end ? t.reason : 'läuft gerade')),
@@ -278,9 +289,20 @@ function pVerzicht(i) {
       h('p', null, f.line),
       RISK.test(i.name) && riskNote(),
       i.tries.length > 0 && h('div', { class: 'stats' }, stat(tage(f.best), 'Rekord'), f.avg != null && stat(tage(Math.round(f.avg)), 'im Schnitt'), stat(tage(f.total), 'insgesamt')),
-      bars.length > 0 && h('section', { class: 'card' }, h('h2', null, 'So lange hast du durchgehalten'), bars, h('p', { class: 'mut' }, 'Tippe auf einen Balken, um ihn zu ändern.')),
+      many && monthChart(i),
+      bars.length > 0 && h('section', { class: 'card' }, h('h2', null, many ? (showAll ? `Alle ${i.tries.length} Versuche` : 'Deine letzten 10 Versuche') : 'So lange hast du durchgehalten'), bars, h('p', { class: 'mut' }, 'Tippe auf einen Balken, um ihn zu ändern.'),
+        many && !showAll && btn(`Alle ${i.tries.length} anzeigen`, 'soft', () => { showAll = true; const y = scrollY; render(); scrollTo(0, y); })),
       h('div', { class: 'bottom' }, f.now ? btn('Rückfall eintragen', '', () => go(`/i/${i.id}/rueckfall`)) : btn('Neu starten', 'teal', async () => { i.tries.push({ id: uid(), start: today(), end: null, reason: '' }); sortTries(i); await save(); render(); }),
         f.now && h('p', { class: 'mut', style: { textAlign: 'center' } }, 'Deine bisherigen Tage bleiben gespeichert.')))];
+}
+function monthChart(i) {
+  const now = parse(today()), ms = [];
+  for (let k = 11; k >= 0; k--) { const d = new Date(now.getFullYear(), now.getMonth() - k, 1); ms.push(iso(d).slice(0, 7)); }
+  while (ms.length > 1 && !i.tries.some(t => t.start.slice(0, 7) <= ms[0])) ms.shift();
+  const v = ms.map(x => i.tries.filter(t => t.end && t.end.slice(0, 7) === x).length), mx = max(v) || 1, lab = x => MON[Number(x.slice(5)) - 1];
+  return h('section', { class: 'card' }, h('h2', null, 'Rückfälle pro Monat'), h('p', { class: 'mut' }, 'Je kleiner der Balken, desto besser.'),
+    h('div', { class: 'chart t', role: 'img', 'aria-label': ms.map((x, n) => `${lab(x)}: ${v[n]}`).join('; ') }, v.map((x, n) => h('div', { class: n === v.length - 1 ? 'now' : null }, h('span', null, x), h('i', { style: { height: Math.round(x / mx * 90) + 'px' } })))),
+    h('div', { class: 'row between mut' }, h('span', null, lab(ms[0])), ms.length > 1 && h('span', null, 'dieser Monat')));
 }
 const iconEdit = i => link(`/i/${i.id}/bearbeiten`, { class: 'icon plain', 'aria-label': 'Bearbeiten', style: { color: 'inherit' } }, icon('edit'));
 function pRueckfall(i) {
@@ -429,8 +451,12 @@ function pSicherung() {
     try {
       if (f.size > 2e7) throw new Error('Die Datei ist zu groß.');
       const items = checkBackup(await f.text());
-      if (S.items.length && !await ask('Daten ersetzen?', `Die Sicherung enthält ${items.length} Einträge. Deine jetzigen Daten in der App werden dadurch ersetzt.`, 'Ersetzen', true)) return;
-      await kvSet({ vorher: S }); S = { format: FORMAT, items }; await save(); toast('Wiederhergestellt'); render();
+      let mode = 'neu';
+      if (S.items.length) mode = await choose('Wie einlesen?', `Die Datei enthält ${items.length} Einträge (${items.map(x => x.name).join(', ')}).`, [['add', 'Zu meinen Daten hinzufügen', ''], ['neu', 'Meine Daten ersetzen', 'danger']]);
+      if (!mode) return;
+      await kvSet({ vorher: S });
+      if (mode === 'add') { const ids = new Set(items.map(x => x.id)); S = { format: FORMAT, items: [...S.items.filter(x => !ids.has(x.id)), ...items] }; }
+      else S = { format: FORMAT, items }; await save(); toast(mode === 'add' ? 'Hinzugefügt' : 'Wiederhergestellt'); render();
     } catch (x) { toast(x instanceof SyntaxError ? 'Die Datei ist keine gültige Sicherung.' : x.message); }
   } });
   const status = !has ? 'Noch keine Daten vorhanden.' : M.saved ? `Letzte Sicherung: ${when(M.saved)}${M.changed > M.saved ? '. Seitdem gibt es Änderungen.' : ''}` : 'Noch nie gesichert.';

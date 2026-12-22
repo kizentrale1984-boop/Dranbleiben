@@ -1,5 +1,5 @@
 // Macht die App offline nutzbar. Bei jeder neuen Version die Nummer erhöhen.
-const CACHE = 'dranbleiben-v1';
+const CACHE = 'dranbleiben-v2';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest', 'schrift.woff2',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png'];
 self.addEventListener('install', e => {
