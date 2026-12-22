@@ -1,8 +1,8 @@
 'use strict';
 /* Dranbleiben – Verzicht und Sport festhalten.
    Alle Daten bleiben auf dem Gerät (IndexedDB). Es wird nichts ins Internet gesendet. */
-const VERSION = '1.1';
-const FORMAT = 1;                    // Datenformat, für spätere Erweiterungen
+const VERSION = '1.2';
+const FORMAT = 2;                    // Datenformat, für spätere Erweiterungen
 const DRAFT = 'dranbleiben-entwurf'; // angefangenes Training
 
 /* ---------- Kleine Helfer ---------- */
@@ -11,16 +11,30 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 const pad = n => String(n).padStart(2, '0');
 const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const today = () => iso(new Date());
-const parse = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
-const dayNo = s => { const [y, m, d] = s.split('-').map(Number); return Date.UTC(y, m - 1, d) / 864e5; };
+const parse = s => { const [y, m, d] = s.slice(0, 10).split('-').map(Number); return new Date(y, m - 1, d); };
+const dayNo = s => { const [y, m, d] = s.slice(0, 10).split('-').map(Number); return Date.UTC(y, m - 1, d) / 864e5; };
 const diff = (a, b) => dayNo(b) - dayNo(a);
 const addDays = (s, n) => { const d = parse(s); d.setDate(d.getDate() + n); return iso(d); };
 const isDate = s => typeof s === 'string' && /^\d{4}-\d\d-\d\d$/.test(s) && iso(parse(s)) === s;
+/* Zeitpunkte beim Verzicht: „2026-12-22T07:30“ (Ortszeit des Handys) */
+const isoT = d => `${iso(d)}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+const nowT = () => isoT(new Date());
+const isDT = s => typeof s === 'string' && /^\d{4}-\d\d-\d\dT([01]\d|2[0-3]):[0-5]\d$/.test(s) && isDate(s.slice(0, 10));
+const msT = s => new Date(s).getTime();
+/* Alte Einträge kannten nur den Tag: Mittag annehmen, beim heutigen Tag Mitternacht. */
+const toDT = s => isDate(s) ? s + (s === today() ? 'T00:00' : 'T12:00') : s;
 const MON = ['Jan.', 'Feb.', 'März', 'Apr.', 'Mai', 'Juni', 'Juli', 'Aug.', 'Sep.', 'Okt.', 'Nov.', 'Dez.'];
 const dShort = s => { const d = parse(s); return `${d.getDate()}. ${MON[d.getMonth()]}` + (d.getFullYear() !== new Date().getFullYear() ? ' ' + d.getFullYear() : ''); };
 const dRel = s => { const n = diff(s, today()); return n === 0 ? 'heute' : n === 1 ? 'gestern' : dShort(s); };
 const nf = (n, k = 0) => n.toLocaleString('de-DE', { maximumFractionDigits: k });
 const tage = n => `${nf(n)} ${n === 1 ? 'Tag' : 'Tage'}`;
+/* Dauer in Tagen (mit Nachkommastellen) als Text: „1 Tag 7 Std.“, unter einer Stunde in Minuten. */
+function parts(d) { const min = Math.floor(d * 1440 + 1e-6); return [Math.floor(min / 1440), Math.floor(min % 1440 / 60), min % 60]; }
+function dauer(d) {
+  const [t, st, mi] = parts(d);
+  return t ? tage(t) + (st ? ` ${st} Std.` : '') : st ? `${st} Std.` : `${mi} Min.`;
+}
+const zeit = s => `${dShort(s)}, ${s.slice(11)} Uhr`;
 const sum = a => a.reduce((x, y) => x + y, 0);
 const max = a => a.length ? Math.max(...a) : 0;
 const dur = s => s % 60 ? `${Math.floor(s / 60)}:${pad(s % 60)} min` : `${s / 60} min`;
@@ -132,7 +146,7 @@ function checkBackup(text) {
   return o.items.map(i => {
     const b = { id: str(i.id) || uid(), type: i.type, name: str(i.name) || 'Ohne Namen' };
     if (i.type === 'verzicht') {
-      b.tries = (i.tries || []).filter(t => isDate(t.start) && (t.end == null || (isDate(t.end) && t.end >= t.start)))
+      b.tries = (i.tries || []).map(t => ({ ...t, start: toDT(t.start), end: t.end == null ? null : toDT(t.end) })).filter(t => isDT(t.start) && (t.end == null || (isDT(t.end) && t.end >= t.start)))
         .map(t => ({ id: str(t.id) || uid(), start: t.start, end: t.end ?? null, reason: str(t.reason) }));
       sortTries(b);
     } else if (i.type === 'sport') {
@@ -142,6 +156,20 @@ function checkBackup(text) {
     } else throw new Error('Die Datei enthält unbekannte Einträge.');
     return b;
   });
+}
+
+/* Gleicher Eintrag schon da (z. B. zweiter Import aus Sober Time): Neues vom Handy behalten. */
+function merge(old, neu) {
+  if (old.type !== 'verzicht' || neu.type !== 'verzicht') return neu;
+  const run = running(neu), was = run && old.tries.find(t => t.id === run.id), ids = new Set(neu.tries.map(t => t.id));
+  if (was) {
+    if (was.start.slice(0, 10) !== run.start.slice(0, 10) && was.start > (neu.tries.filter(t => t.end).at(-1)?.start || '')) run.start = was.start;
+    if (was.end) { run.end = was.end < run.start ? run.start : was.end; run.reason = was.reason; }
+  }
+  const own = old.tries.filter(t => !ids.has(t.id) && !/^st\d+$/.test(t.id));
+  if (own.some(t => !t.end) && run && !run.end) neu.tries = neu.tries.filter(t => t !== run);
+  neu.tries.push(...own); neu.name = old.name; sortTries(neu);
+  return neu;
 }
 
 /* ---------- Auswertung ---------- */
@@ -154,16 +182,15 @@ const MEASURE = {
 const measures = i => Object.keys(MEASURE).filter(k => i.m[k]);
 const sortTries = i => i.tries.sort((a, b) => a.start < b.start ? -1 : a.start > b.start ? 1 : (a.end || '9') < (b.end || '9') ? -1 : 1);
 const sortLog = i => i.log.sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : a.at - b.at);
-const len = t => Math.max(0, diff(t.start, t.end || today()));
+const len = t => Math.max(0, ((t.end ? msT(t.end) : Date.now()) - msT(t.start)) / 864e5); // in Tagen
 const running = i => i.tries.find(t => !t.end);
 function vInfo(i) {
   const now = running(i), old = i.tries.filter(t => t.end).map(len), all = i.tries.map(len), n = now ? len(now) : 0, best = max(old);
   let line;
   if (!now) line = 'Gerade Pause. Starte neu, wenn du so weit bist.';
-  else if (!old.length) line = n ? 'Dein erster Versuch läuft' : 'Tag 0. Los geht’s!';
-  else if (n > best) line = `Neuer Rekord! Vorher: ${tage(best)}`;
-  else if (n === best) line = best ? 'Rekord eingestellt. Morgen ist es ein neuer.' : 'Tag 0. Los geht’s!';
-  else line = `Noch ${tage(best - n)} bis zu deinem Rekord`;
+  else if (!old.length) line = 'Dein erster Versuch läuft';
+  else if (n > best) line = `Neuer Rekord! Vorher: ${dauer(best)}`;
+  else line = `Noch ${dauer(best - n)} bis zu deinem Rekord`;
   return { now, n, best: max(all), line, total: sum(all), avg: old.length ? sum(old) / old.length : null };
 }
 const logText = (i, l) => measures(i).filter(k => MEASURE[k].get(l)).map(k => MEASURE[k].full(MEASURE[k].get(l))).join(', ') || 'Erledigt';
@@ -183,33 +210,93 @@ const stat = (v, l) => h('div', null, h('b', null, v), h('span', { class: 'mut' 
 const iconLink = (p, name, label) => link(p, { class: 'icon', 'aria-label': label, style: { color: 'inherit' } }, icon(name));
 function field(label, input, hint) { const id = 'f' + uid(); input.id = id; return h('div', { class: 'field' }, h('label', { for: id }, label), input, hint && h('p', { class: 'mut' }, hint)); }
 const dateIn = (v, on) => h('input', { type: 'date', value: v, max: today(), onchange: e => on(e.target.value) });
+const timeIn = (v, on) => h('input', { type: 'datetime-local', value: v, max: nowT(), onchange: e => on(e.target.value.slice(0, 16)) });
 function nav(a) {
   const n = (p, t, i) => link(p, { 'aria-current': a === p ? 'page' : null }, icon(i), h('span', null, t));
   return h('nav', { 'aria-label': 'Hauptmenü' }, h('div', null, n('/', 'Heute', 'home'), n('/verzicht', 'Verzicht', 'stop'), n('/sport', 'Sport', 'bell')));
 }
-function mini(vals, cls, label) {
-  const m = max(vals) || 1;
-  return h('div', { class: 'mini ' + cls, role: 'img', 'aria-label': label }, vals.map((v, k) => h('i', { class: k === vals.length - 1 ? 'now' : null, style: { height: v / m * 100 + '%' } })));
+/* ---------- Kurven (selbst gezeichnet, ohne fremde Bibliothek) ---------- */
+function svg(tag, props, ...kids) {
+  const e = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [k, v] of Object.entries(props || {})) if (v != null) e.setAttribute(k, v);
+  e.append(...kids.flat().filter(k => k != null && k !== false)); return e;
+}
+const r1 = n => Math.round(n * 10) / 10;
+/* Zackenkurve: steigt, solange ein Versuch läuft, und fällt beim Rückfall senkrecht auf 0. */
+function zacken(i, days, W, H) {
+  const now = Date.now(), first = i.tries.length ? msT(i.tries[0].start) : now;
+  const a = Math.min(Math.max(now - days * 864e5, first), now - 36e5), segs = [];
+  let last = -Infinity;
+  for (const t of i.tries) {
+    const s0 = msT(t.start), e = t.end ? msT(t.end) : now, s = Math.max(s0, last, a);
+    if (e > last) last = e;
+    if (e > s) segs.push({ t, s, e, v0: (s - s0) / 864e5, v1: (e - s0) / 864e5 });
+  }
+  const mx = max(segs.map(g => g.v1)) || 1, X = ms => r1((ms - a) / (now - a) * W), Y = v => r1(H - v / mx * H);
+  let d = `M0 ${H}`;
+  for (const g of segs) d += `L${X(g.s)} ${H}L${X(g.s)} ${Y(g.v0)}L${X(g.e)} ${Y(g.v1)}` + (g.t.end ? `L${X(g.e)} ${H}` : '');
+  const run = segs.find(g => !g.t.end);
+  if (!run) d += `L${W} ${H}`;
+  return { a, now, segs, mx, X, Y, d, area: d + `L${W} ${H}Z`, run };
+}
+function miniV(i) {
+  const z = zacken(i, 30, 112, 52);
+  return svg('svg', { class: 'spark', viewBox: '-5 -5 122 62', width: 122, height: 62, role: 'img', 'aria-label': 'Verlauf der letzten 30 Tage' },
+    svg('path', { d: z.d, class: 'l' }), z.run && svg('circle', { cx: 112, cy: z.Y(z.run.v1), r: 4, class: 'p' }));
+}
+function miniS(vals, label) {
+  const m = max(vals) || 1, pt = vals.map((v, k) => [r1(k / (vals.length - 1) * 100), r1(44 - v / m * 44)]);
+  return svg('svg', { class: 'spark o', viewBox: '-5 -5 110 54', width: 110, height: 54, role: 'img', 'aria-label': label },
+    svg('path', { d: 'M' + pt.map(p => p.join(' ')).join('L'), class: 'l' }), svg('circle', { cx: pt.at(-1)[0], cy: pt.at(-1)[1], r: 4, class: 'p' }));
+}
+let range = 30;
+const again = () => { const y = scrollY; render(); scrollTo(0, y); };
+function vCurve(i) {
+  const W = 320, H = 150, z = zacken(i, range, W, H), peak = z.segs.reduce((b, g) => !b || g.v1 > b.v1 ? g : b, null);
+  const info = h('p', { class: 'mut', 'aria-live': 'polite', style: { minHeight: '2.7em' } }, 'Tippe auf die Kurve, um einen Versuch genauer zu sehen.');
+  const cur = svg('line', { y1: 0, y2: H, class: 'cur', visibility: 'hidden' });
+  const lx = peak ? Math.min(W - 48, Math.max(48, z.X(peak.e))) : 0;
+  const pic = svg('svg', { class: 'curve', viewBox: '-6 -24 332 198', width: '100%', role: 'img', 'aria-label': `Verlauf von ${i.name}. Längste Phase im Zeitraum: ${dauer(z.mx)}. ${z.run ? 'Aktuell: ' + dauer(z.run.v1) : 'Gerade Pause'}.` },
+    svg('line', { x1: 0, x2: W, y1: H / 2, y2: H / 2, class: 'g' }), svg('line', { x1: 0, x2: W, y1: H, y2: H, class: 'ax' }),
+    svg('path', { d: z.area, class: 'a' }), svg('path', { d: z.d, class: 'l' }), cur,
+    z.run && svg('circle', { cx: W, cy: z.Y(z.run.v1), r: 5, class: 'p' }),
+    peak && svg('text', { x: lx, y: -9, 'text-anchor': 'middle', class: 'b' }, dauer(peak.v1)),
+    svg('text', { x: 0, y: H + 18 }, dShort(iso(new Date(z.a)))), svg('text', { x: W, y: H + 18, 'text-anchor': 'end' }, 'jetzt'));
+  const pick = e => {
+    const b = pic.getBoundingClientRect(), x = ((e.clientX - b.left) / b.width * 332 - 6) / W, ms = z.a + Math.min(1, Math.max(0, x)) * (z.now - z.a);
+    const g = z.segs.find(g => ms >= g.s && ms <= g.e);
+    const px = z.X(ms); cur.setAttribute('x1', px); cur.setAttribute('x2', px); cur.setAttribute('visibility', 'visible');
+    info.replaceChildren(...(g ? [h('b', null, dauer(g.v1)), g.t.end ? `: ${zeit(g.t.start)} bis ${zeit(g.t.end)}` + (g.t.reason ? `. Auslöser: ${g.t.reason}` : '') : `: läuft seit ${zeit(g.t.start)}`] : ['Hier war Pause.']));
+  };
+  pic.addEventListener('pointerdown', pick); pic.addEventListener('pointermove', e => { if (e.pointerType !== 'mouse' || e.buttons) pick(e); });
+  return h('section', { class: 'card' }, h('h2', null, 'Dein Verlauf'),
+    h('div', { class: 'seg soft', role: 'group', 'aria-label': 'Zeitraum' }, [[30, '30 Tage'], [91, '3 Mon.'], [365, '1 Jahr'], [36500, 'Alles']].map(([r, t]) => h('button', { type: 'button', 'aria-pressed': String(range === r), onclick: () => { range = r; again(); } }, t))),
+    pic, info);
+}
+/* Große Zahl: Tage, am ersten Tag Stunden bzw. Minuten. */
+function gross(n) {
+  const [t, st, mi] = parts(n);
+  return t ? [nf(t), t === 1 ? 'Tag' : 'Tage', `${st} Std.`] : st ? [nf(st), st === 1 ? 'Stunde' : 'Stunden', `${mi} Min.`] : [nf(mi), mi === 1 ? 'Minute' : 'Minuten', ''];
 }
 function hero(i) {
-  const f = vInfo(i), v = i.tries.slice(-6).map(len);
+  const f = vInfo(i), g = gross(f.n);
   return h('section', { class: 'hero' }, link('/i/' + i.id, null, h('div', { class: 'row nm' }, icon('stop'), h('span', { class: 'grow' }, i.name)),
-    h('div', { class: 'low' }, h('div', { class: 'row', style: { alignItems: 'baseline', gap: '8px' } }, h('span', { class: 'n' }, f.now ? nf(f.n) : '–'), h('b', null, f.now ? (f.n === 1 ? 'Tag' : 'Tage') : 'Pause')),
-      v.length > 1 && mini(v, '', 'Letzte Versuche in Tagen: ' + v.join(', '))),
+    h('div', { class: 'low' }, h('div', { class: 'row', style: { alignItems: 'flex-end', gap: '8px' } }, h('span', { class: 'n' }, f.now ? g[0] : '–'), h('b', { style: { lineHeight: 1.2 } }, f.now ? g[1] : 'Pause', f.now && g[2] && h('br'), f.now && g[2])),
+      i.tries.length > 0 && miniV(i)),
     h('div', null, f.line)));
 }
 function vRow(i) {
   const f = vInfo(i);
-  return h('div', { class: 'item' }, link('/i/' + i.id, null, h('span', { class: 'c-t' }, icon('stop', 28)), h('div', { class: 'grow' }, h('div', { class: 'nm' }, i.name), h('div', { class: 'mut' }, f.now ? `Rekord ${tage(f.best)}` : 'Gerade Pause')),
-    f.now && h('div', { class: 'num' }, nf(f.n), ' ', h('small', null, f.n === 1 ? 'Tag' : 'Tage'))));
+  return h('div', { class: 'item' }, link('/i/' + i.id, null, h('span', { class: 'c-t' }, icon('stop', 28)), h('div', { class: 'grow' }, h('div', { class: 'nm' }, i.name), h('div', { class: 'mut' }, f.now ? `Rekord ${dauer(f.best)}` : 'Gerade Pause')),
+    f.now && h('div', { class: 'num', style: { textAlign: 'right', lineHeight: 1.1 } }, gross(f.n)[0], ' ', h('small', null, gross(f.n)[1]), gross(f.n)[2] && h('div', { class: 'mut', style: { fontWeight: 600 } }, gross(f.n)[2]))));
 }
 function sRow(i, chart) {
   const l = i.log.at(-1), done = l && l.date === today(), k = measures(i)[0], d = i.log.filter(x => x.date === today());
   const r = dRel(l?.date || today());
   const text = !l ? 'Noch kein Training' : done ? (d.length > 1 ? `Heute ${d.length} Mal trainiert` : logText(i, l)) : `${r[0].toUpperCase() + r.slice(1)}: ${logText(i, l)}`;
-  const v = k ? i.log.slice(-6).map(MEASURE[k].get) : [];
+  const v = k ? i.log.slice(-12).map(MEASURE[k].get) : [];
   return h('div', { class: 'item' }, link('/i/' + i.id, null, h('span', { class: 'c-o' }, icon('bell', 28)), h('div', { class: 'grow' }, h('div', { class: 'nm' }, i.name), h('div', { class: 'mut' }, text))),
-    chart ? v.length > 1 && mini(v, 'o', `${MEASURE[k].name}, letzte Einheiten: ` + v.map(MEASURE[k].show).join(', '))
+    chart ? v.length > 1 && miniS(v, `${MEASURE[k].name}, letzte Einheiten: ` + v.map(MEASURE[k].show).join(', '))
       : done ? h('span', { class: 'done', role: 'img', 'aria-label': 'Heute erledigt' }, icon('check', 22)) : link(`/i/${i.id}/neu`, { class: 'btn small orsoft', style: { textDecoration: 'none', display: 'grid', placeItems: 'center' }, 'aria-label': i.name + ' eintragen' }, 'Eintragen'));
 }
 const V = () => S.items.filter(i => i.type === 'verzicht'), P = () => S.items.filter(i => i.type === 'sport');
@@ -239,7 +326,7 @@ function pListe(type) {
     l.length ? l.map(i => v ? hero(i) : sRow(i, true)) : empty('Hier ist noch nichts. Tippe oben auf das Plus.')), nav('/' + type)];
 }
 function pAnlegen(type, item) {
-  let t = type, m = { count: true, time: true, dist: false, weight: false, ...(item?.m) }, start = today();
+  let t = type, m = { count: true, time: true, dist: false, weight: false, ...(item?.m) }, start = nowT();
   const name = h('input', { type: 'text', maxlength: 60, autocomplete: 'off', value: item?.name || '', oninput: () => { err.textContent = ''; risk(); } });
   const err = h('p', { class: 'err', role: 'alert' }), rest = h('div', { class: 'field', style: { gap: '16px' } }), rk = h('div');
   const risk = () => rk.replaceChildren(...(t === 'verzicht' && RISK.test(name.value) ? [riskNote()] : []));
@@ -249,7 +336,7 @@ function pAnlegen(type, item) {
       h('button', { type: 'button', class: 'type' + (k === 'verzicht' ? ' v' : ''), 'aria-pressed': String(t === k), onclick: () => { t = k; draw(); } }, icon(ic, 28), h('b', null, a), h('span', null, b))));
     name.placeholder = t === 'verzicht' ? 'z. B. Kein Kaffee' : 'z. B. Liegestütze';
     ok.className = 'btn ' + (t === 'verzicht' ? 'teal' : 'or');
-    rest.replaceChildren(...(t === 'verzicht' ? (item ? [] : [field('Seit wann?', dateIn(start, v => start = v), 'Du kannst auch einen Tag in der Vergangenheit wählen.')])
+    rest.replaceChildren(...(t === 'verzicht' ? (item ? [] : [field('Seit wann?', timeIn(start, v => start = v), 'Voreingestellt ist jetzt. Du kannst auch einen früheren Zeitpunkt wählen.')])
       : [h('section', { class: 'card', style: { gap: '4px' } }, h('h2', null, 'Was möchtest du messen?'), Object.entries(MEASURE).map(([k, x]) => h('label', { class: 'chk' }, h('input', { type: 'checkbox', checked: m[k], onchange: e => m[k] = e.target.checked }), h('b', null, x.name), h('span', { class: 'mut' }, x.ex))), h('p', { class: 'mut' }, 'Ohne Häkchen hältst du nur fest, dass du trainiert hast.'))]));
     risk();
   };
@@ -258,7 +345,7 @@ function pAnlegen(type, item) {
     if (!n) { err.textContent = 'Bitte gib einen Namen ein.'; name.focus(); return; }
     if (item) { item.name = n; if (t === 'sport') item.m = m; }
     else {
-      if (t === 'verzicht' && (!isDate(start) || start > today())) { err.textContent = 'Bitte wähle ein gültiges Datum bis heute.'; return; }
+      if (t === 'verzicht' && (!isDT(start) || start > nowT())) { err.textContent = 'Bitte wähle einen gültigen Zeitpunkt, der nicht in der Zukunft liegt.'; return; }
       S.items.push(t === 'verzicht' ? { id: uid(), type: t, name: n, tries: [{ id: uid(), start, end: null, reason: '' }] } : { id: uid(), type: t, name: n, m, log: [] });
     }
     await save(); back('/');
@@ -273,85 +360,95 @@ function pAnlegen(type, item) {
           S.items = S.items.filter(x => x !== item); await save(); internal = 0; location.replace('#/');
         })))];
 }
+let listN = 0; // wie viele Versuche in der Liste stehen
 function pVerzicht(i) {
-  const f = vInfo(i), many = i.tries.length > 12, shown = [...i.tries].reverse().slice(0, many && !showAll ? 10 : undefined);
-  const m = max(shown.map(len)) || 1, best = max(i.tries.map(len));
-  const rec = i.tries.find(t => len(t) === best && t.end);
-  const bars = shown.map(t => {
-    const n = len(t), pct = n / m * 100, on = pct >= 16, lab = nf(n), r = t === rec && i.tries.length > 1 && pct > 45 && h('span', null, 'Rekord');
-    return h('button', { type: 'button', class: 'try' + (t.end ? '' : ' now'), 'aria-label': `${tage(n)}, ${t.end ? `${dShort(t.start)} bis ${dShort(t.end)}` : 'läuft seit ' + dShort(t.start)}. Bearbeiten`, onclick: () => go(`/i/${i.id}/v/${t.id}`) },
-      h('div', { class: 'l' }, h('b', null, t.end ? `${dShort(t.start)} bis ${dShort(t.end)}` : 'seit ' + dShort(t.start)), h('span', null, t.end ? t.reason : 'läuft gerade')),
-      h('div', { class: 't' }, h('div', { class: 'f' + (on ? ' in' : ''), style: { width: pct + '%' } }, on && h('span', null, lab), on && r), !on && h('span', null, lab)));
-  });
-  return [bar(i.name, f.now ? `${i.tries.length}. Versuch, seit ${dShort(f.now.start)}` : 'Gerade Pause', '/', iconEdit(i)),
+  const f = vInfo(i), g = gross(f.n), all = [...i.tries].reverse(), vis = all.slice(0, listN);
+  const st = (d, l) => { const [t, s] = parts(d); return h('div', null, h('b', null, t ? tage(t) : dauer(d)), t > 0 && h('div', { style: { fontWeight: 600 } }, `${s} Std.`), h('span', { class: 'mut' }, l)); };
+  return [bar(i.name, f.now ? `${i.tries.length}. Versuch, seit ${zeit(f.now.start)}` : 'Gerade Pause', '/', iconEdit(i)),
     h('main', null,
-      h('div', { class: 'head c-t' }, f.now && h('b', null, nf(f.n)), h('span', null, f.now ? (f.n === 1 ? 'Tag geschafft' : 'Tage geschafft') : 'Pause')),
+      h('div', { class: 'head c-t' }, f.now && h('b', { class: g[0].length > 3 ? 'long' : null }, g[0]), h('span', null, f.now ? [g[1], h('br'), g[2], ' geschafft'] : 'Pause')),
       h('p', null, f.line),
       RISK.test(i.name) && riskNote(),
-      i.tries.length > 0 && h('div', { class: 'stats' }, stat(tage(f.best), 'Rekord'), f.avg != null && stat(tage(Math.round(f.avg)), 'im Schnitt'), stat(tage(f.total), 'insgesamt')),
-      many && monthChart(i),
-      bars.length > 0 && h('section', { class: 'card' }, h('h2', null, many ? (showAll ? `Alle ${i.tries.length} Versuche` : 'Deine letzten 10 Versuche') : 'So lange hast du durchgehalten'), bars, h('p', { class: 'mut' }, 'Tippe auf einen Balken, um ihn zu ändern.'),
-        many && !showAll && btn(`Alle ${i.tries.length} anzeigen`, 'soft', () => { showAll = true; const y = scrollY; render(); scrollTo(0, y); })),
-      h('div', { class: 'bottom' }, f.now ? btn('Rückfall eintragen', '', () => go(`/i/${i.id}/rueckfall`)) : btn('Neu starten', 'teal', async () => { i.tries.push({ id: uid(), start: today(), end: null, reason: '' }); sortTries(i); await save(); render(); }),
+      i.tries.length > 0 && vCurve(i),
+      i.tries.length > 0 && h('div', { class: 'stats' }, st(f.best, 'Rekord'), f.avg != null && st(f.avg, 'im Schnitt'), st(f.total, 'insgesamt')),
+      all.length > 0 && h('section', { class: 'card' }, h('h2', null, 'Einzelne Versuche'),
+        vis.length > 0 && h('p', { class: 'mut' }, 'Tippe auf einen Versuch, um Zeiten oder Auslöser zu ändern.'),
+        vis.length > 0 && h('div', { class: 'list' }, vis.map(t => link(`/i/${i.id}/v/${t.id}`, null, h('span', null, t.end ? `${dShort(t.start)} bis ${dShort(t.end)}` : 'seit ' + zeit(t.start), h('span', { class: 'mut', style: { display: 'block' } }, t.end ? t.reason : 'läuft gerade')), h('b', null, dauer(len(t)))))),
+        listN < all.length && btn(listN ? `Alle ${all.length} anzeigen` : all.length > 20 ? 'Letzte 20 anzeigen' : 'Anzeigen', 'soft', () => { listN = listN ? Infinity : 20; again(); }),
+        listN > 0 && btn('Einklappen', 'soft', () => { listN = 0; again(); })),
+      h('div', { class: 'bottom' }, f.now ? btn('Rückfall eintragen', '', () => go(`/i/${i.id}/rueckfall`)) : btn('Neu starten', 'teal', () => go(`/i/${i.id}/neustart`)),
         f.now && h('p', { class: 'mut', style: { textAlign: 'center' } }, 'Deine bisherigen Tage bleiben gespeichert.')))];
 }
-function monthChart(i) {
-  const now = parse(today()), ms = [];
-  for (let k = 11; k >= 0; k--) { const d = new Date(now.getFullYear(), now.getMonth() - k, 1); ms.push(iso(d).slice(0, 7)); }
-  while (ms.length > 1 && !i.tries.some(t => t.start.slice(0, 7) <= ms[0])) ms.shift();
-  const v = ms.map(x => i.tries.filter(t => t.end && t.end.slice(0, 7) === x).length), mx = max(v) || 1, lab = x => MON[Number(x.slice(5)) - 1];
-  return h('section', { class: 'card' }, h('h2', null, 'Rückfälle pro Monat'), h('p', { class: 'mut' }, 'Je kleiner der Balken, desto besser.'),
-    h('div', { class: 'chart t', role: 'img', 'aria-label': ms.map((x, n) => `${lab(x)}: ${v[n]}`).join('; ') }, v.map((x, n) => h('div', { class: n === v.length - 1 ? 'now' : null }, h('span', null, x), h('i', { style: { height: Math.round(x / mx * 90) + 'px' } })))),
-    h('div', { class: 'row between mut' }, h('span', null, lab(ms[0])), ms.length > 1 && h('span', null, 'dieser Monat')));
+function pNeustart(i) {
+  if (running(i)) return pVerzicht(i);
+  let start = nowT(); const last = i.tries.reduce((m, t) => t.end > m ? t.end : m, ''), err = h('p', { class: 'err', role: 'alert' });
+  return [bar('Neu starten', i.name, '/i/' + i.id), h('main', null, field('Ab wann?', timeIn(start, v => start = v), 'Voreingestellt ist jetzt.'), err,
+    h('div', { class: 'bottom' }, btn('Starten', 'teal', async () => {
+      if (!isDT(start) || start > nowT() || start < last) { err.textContent = last ? `Der Start muss zwischen ${zeit(last)} und jetzt liegen.` : 'Der Start darf nicht in der Zukunft liegen.'; return; }
+      i.tries.push({ id: uid(), start, end: null, reason: '' }); sortTries(i); await save(); back('/i/' + i.id); toast('Neuer Versuch läuft');
+    })))];
 }
 const iconEdit = i => link(`/i/${i.id}/bearbeiten`, { class: 'icon plain', 'aria-label': 'Bearbeiten', style: { color: 'inherit' } }, icon('edit'));
 function pRueckfall(i) {
   const t = running(i); if (!t) return pVerzicht(i);
-  let end = today(), again = true;
+  let end = nowT(), weiter = true;
   const reason = h('input', { type: 'text', maxlength: 200, autocomplete: 'off', placeholder: 'z. B. Stress' }), err = h('p', { class: 'err', role: 'alert' });
-  const seg = h('div', { class: 'seg' }), draw = () => seg.replaceChildren(...[[true, 'Gleich neu'], [false, 'Erst Pause']].map(([v, l]) => h('button', { type: 'button', 'aria-pressed': String(again === v), onclick: () => { again = v; draw(); } }, l)));
+  const seg = h('div', { class: 'seg' }), draw = () => seg.replaceChildren(...[[true, 'Gleich neu'], [false, 'Erst Pause']].map(([v, l]) => h('button', { type: 'button', 'aria-pressed': String(weiter === v), onclick: () => { weiter = v; draw(); } }, l)));
   draw();
   return [bar('Rückfall eintragen', i.name, '/i/' + i.id), h('main', null,
-    h('p', null, `Du hast ${tage(len(t))} geschafft. Das kann dir keiner nehmen, der Balken bleibt stehen.`),
-    field('Wann war das?', dateIn(end, v => end = v)), field('Was war der Auslöser? (freiwillig)', reason, 'So erkennst du mit der Zeit ein Muster.'),
+    h('p', null, `Du hast ${dauer(len(t))} geschafft. Das kann dir keiner nehmen, die Zacke bleibt in deinem Verlauf.`),
+    field('Wann war das?', timeIn(end, v => end = v), 'Voreingestellt ist jetzt.'), field('Was war der Auslöser? (freiwillig)', reason, 'So erkennst du mit der Zeit ein Muster.'),
     h('div', { class: 'field' }, h('span', { class: 'lab' }, 'Wie geht es weiter?'), seg), err,
     h('div', { class: 'bottom' }, btn('Eintragen', 'teal', async () => {
-      if (!isDate(end) || end > today() || end < t.start) { err.textContent = `Das Datum muss zwischen ${dShort(t.start)} und heute liegen.`; return; }
+      if (!isDT(end) || end > nowT() || end < t.start) { err.textContent = `Der Zeitpunkt muss zwischen ${zeit(t.start)} und jetzt liegen.`; return; }
       t.end = end; t.reason = reason.value.trim();
-      if (again) i.tries.push({ id: uid(), start: end, end: null, reason: '' });
-      sortTries(i); await save(); back('/i/' + i.id); toast(again ? 'Neuer Versuch läuft' : 'Eingetragen');
+      if (weiter) i.tries.push({ id: uid(), start: end, end: null, reason: '' });
+      sortTries(i); await save(); back('/i/' + i.id); toast(weiter ? 'Neuer Versuch läuft' : 'Eingetragen');
     })))];
 }
 function pVersuch(i, t) {
   let start = t.start, end = t.end;
   const reason = h('input', { type: 'text', maxlength: 200, autocomplete: 'off', value: t.reason }), err = h('p', { class: 'err', role: 'alert' });
-  return [bar('Versuch ändern', i.name, '/i/' + i.id), h('main', null, field('Beginn', dateIn(start, v => start = v)), t.end && field('Rückfall am', dateIn(end, v => end = v)), t.end && field('Auslöser', reason), err,
+  return [bar('Versuch ändern', i.name, '/i/' + i.id), h('main', null, field('Beginn', timeIn(start, v => start = v)), t.end && field('Rückfall am', timeIn(end, v => end = v)), t.end && field('Auslöser', reason), err,
     h('div', { class: 'bottom' }, btn('Speichern', 'teal', async () => {
-      const e = t.end ? end : null, bis = e || today();
-      if (!isDate(start) || !isDate(bis) || bis > today() || start > bis) { err.textContent = 'Der Beginn muss vor dem Ende liegen, und beide dürfen nicht in der Zukunft sein.'; return; }
+      const e = t.end ? end : null, bis = e || nowT();
+      if (!isDT(start) || !isDT(bis) || bis > nowT() || start > bis) { err.textContent = 'Der Beginn muss vor dem Ende liegen, und beide dürfen nicht in der Zukunft sein.'; return; }
       if (i.tries.some(o => o !== t && start < (o.end || '9999') && (e || '9999') > o.start)) { err.textContent = 'Das überschneidet sich mit einem anderen Versuch.'; return; }
       t.start = start; t.end = e; if (e) t.reason = reason.value.trim();
       sortTries(i); await save(); back('/i/' + i.id);
     }), btn('Versuch löschen', 'danger', async () => {
-      if (!await ask('Versuch löschen?', `Die ${tage(len(t))} verschwinden aus Diagramm und Rekord.`, 'Löschen', true)) return;
+      if (!await ask('Versuch löschen?', `${dauer(len(t))} verschwinden aus Verlauf und Rekord.`, 'Löschen', true)) return;
       i.tries = i.tries.filter(x => x !== t); await save(); back('/i/' + i.id);
     })))];
 }
 let period = 'e';
 function groups(i) {
-  if (period === 'e') return i.log.slice(-8).map(l => ({ key: l.date, logs: [l] }));
+  if (period === 'e') return i.log.slice(-12).map(l => ({ key: l.date, logs: [l] }));
   const out = [], now = parse(today());
   if (period === 'w') { const mo = addDays(today(), -((now.getDay() + 6) % 7)); for (let k = 7; k >= 0; k--) { const a = addDays(mo, -7 * k), b = addDays(a, 7); out.push({ key: a, logs: i.log.filter(l => l.date >= a && l.date < b) }); } }
   else for (let k = 5; k >= 0; k--) { const a = iso(new Date(now.getFullYear(), now.getMonth() - k, 1)); out.push({ key: a, logs: i.log.filter(l => l.date.slice(0, 7) === a.slice(0, 7)) }); }
   while (out.length > 1 && !out[0].logs.length) out.shift();
   return out;
 }
-function chart(i, k, hgt) {
-  const M1 = MEASURE[k], g = groups(i), v = g.map(x => M1.agg(x.logs.map(M1.get))), m = max(v) || 1;
+/* Sport: Jedes Training ist ein Punkt, die gestrichelte Linie ist der bisher höchste Wert. */
+function chart(i, k, H) {
+  const M1 = MEASURE[k], g = groups(i), v = g.map(x => M1.agg(x.logs.map(M1.get))), W = 320;
+  const best = period === 'e' ? max(i.log.map(M1.get)) : max(v), m = best || 1, name = { e: k === 'time' ? 'Längste Zeit' : 'Bestleistung', w: 'Beste Woche', m: 'Bester Monat' }[period];
   const lab = s => period === 'm' ? MON[parse(s).getMonth()] : period === 'w' ? 'Woche ab ' + dShort(s) : dRel(s);
-  return h('section', { class: 'card' }, h('h2', null, M1.title), h('div', { class: 'chart', role: 'img', 'aria-label': g.map((x, n) => `${lab(x.key)}: ${M1.full(v[n])}`).join('; ') },
-    v.map((x, n) => h('div', { class: n === v.length - 1 ? 'now' : null }, h('span', null, M1.show(x)), h('i', { style: { height: Math.round(x / m * hgt) + 'px' } })))),
-    h('div', { class: 'row between mut' }, h('span', null, lab(g[0].key)), g.length > 1 && h('span', null, period === 'w' ? 'diese Woche' : lab(g.at(-1).key))));
+  const pt = v.map((x, n) => [v.length > 1 ? r1(8 + n / (v.length - 1) * (W - 16)) : W / 2, r1(H - x / m * H)]), many = v.length > 8;
+  const info = h('p', { class: 'mut', 'aria-live': 'polite' }, period === 'e' ? 'Jeder Punkt ist ein Training. Tippe darauf für Einzelheiten.' : 'Tippe auf einen Punkt für Einzelheiten.');
+  const pic = svg('svg', { class: 'curve o', viewBox: `-6 -28 332 ${H + 54}`, width: '100%', role: 'img', 'aria-label': g.map((x, n) => `${lab(x.key)}: ${M1.full(v[n])}`).join('; ') },
+    svg('line', { x1: 0, x2: W, y1: H, y2: H, class: 'ax' }), svg('line', { x1: 0, x2: W, y1: 0, y2: 0, class: 'best' }),
+    svg('text', { x: 0, y: -11 }, `${name}: ${M1.full(best)}`),
+    pt.length > 1 && svg('path', { d: 'M' + pt.map(p => p.join(' ')).join('L'), class: 'l' }),
+    pt.map((p, n) => svg('circle', { cx: p[0], cy: p[1], r: n === pt.length - 1 ? 6 : 4.5, class: 'p' })),
+    pt.map((p, n) => (n === pt.length - 1 || !many || n % 2 === (pt.length - 1) % 2) && svg('text', { x: p[0], y: p[1] > H - 24 ? p[1] - 10 : p[1] + 20, 'text-anchor': 'middle', class: n === pt.length - 1 ? 'b' : null }, M1.show(v[n]))),
+    svg('text', { x: 0, y: H + 20 }, lab(g[0].key)), g.length > 1 && svg('text', { x: W, y: H + 20, 'text-anchor': 'end' }, period === 'w' ? 'diese Woche' : lab(g.at(-1).key)));
+  pic.addEventListener('pointerdown', e => {
+    const b = pic.getBoundingClientRect(), x = (e.clientX - b.left) / b.width * 332 - 6, n = pt.reduce((a, p, j) => Math.abs(p[0] - x) < Math.abs(pt[a][0] - x) ? j : a, 0), r = lab(g[n].key);
+    info.replaceChildren(h('b', null, r[0].toUpperCase() + r.slice(1)), ': ' + M1.full(v[n]));
+  });
+  return h('section', { class: 'card' }, h('h2', null, M1.title), pic, info);
 }
 function calendar(i) {
   const mo = addDays(today(), -((parse(today()).getDay() + 6) % 7)), a = addDays(mo, -28), days = new Set(i.log.map(l => l.date));
@@ -376,7 +473,7 @@ function pSport(i) {
     stats.length > 0 && h('div', { class: 'stats' }, stats),
     !n && empty('Trag dein erstes Training ein. Danach erscheinen hier deine Diagramme.'),
     n > 0 && k && h('div', { class: 'seg', role: 'group', 'aria-label': 'Zeitraum' }, [['e', 'Einzeln'], ['w', 'Wochen'], ['m', 'Monate']].map(([p, t]) => h('button', { type: 'button', 'aria-pressed': String(period === p), onclick: () => { period = p; const y = scrollY; render(); scrollTo(0, y); } }, t))),
-    n > 0 && ms.map((x, q) => chart(i, x, q ? 70 : 120)), n > 0 && calendar(i),
+    n > 0 && ms.map((x, q) => chart(i, x, q ? 90 : 120)), n > 0 && calendar(i),
     n > 0 && h('section', { class: 'card' }, h('h2', null, 'Alle Einträge'), h('div', { class: 'list' }, vis.map(x => link(`/i/${i.id}/e/${x.id}`, null, h('span', null, dRel(x.date), x.note && h('span', { class: 'mut', style: { display: 'block' } }, x.note)), h('b', null, logText(i, x))))),
       list.length > 5 && !showAll && btn('Alle anzeigen', 'soft', () => { showAll = true; const y = scrollY; render(); scrollTo(0, y); })),
     h('div', { class: 'bottom' }, btn('Training eintragen', 'or', () => go(`/i/${i.id}/neu`))))];
@@ -455,7 +552,7 @@ function pSicherung() {
       if (S.items.length) mode = await choose('Wie einlesen?', `Die Datei enthält ${items.length} Einträge (${items.map(x => x.name).join(', ')}).`, [['add', 'Zu meinen Daten hinzufügen', ''], ['neu', 'Meine Daten ersetzen', 'danger']]);
       if (!mode) return;
       await kvSet({ vorher: S });
-      if (mode === 'add') { const ids = new Set(items.map(x => x.id)); S = { format: FORMAT, items: [...S.items.filter(x => !ids.has(x.id)), ...items] }; }
+      if (mode === 'add') { const neu = new Map(items.map(x => [x.id, x])), old = S.items.map(x => { const n = neu.get(x.id); neu.delete(x.id); return n ? merge(x, n) : x; }); S = { format: FORMAT, items: [...old, ...neu.values()] }; }
       else S = { format: FORMAT, items }; await save(); toast(mode === 'add' ? 'Hinzugefügt' : 'Wiederhergestellt'); render();
     } catch (x) { toast(x instanceof SyntaxError ? 'Die Datei ist keine gültige Sicherung.' : x.message); }
   } });
@@ -483,23 +580,30 @@ function render() {
   else if (p[0] === 'anlegen') v = pAnlegen(p[1] === 'sport' ? 'sport' : 'verzicht');
   else if (p[0] === 'sicherung') v = pSicherung();
   else if (it && p[2] === 'bearbeiten') v = pAnlegen(it.type, it);
-  else if (it?.type === 'verzicht') { const t = p[2] === 'v' && it.tries.find(x => x.id === p[3]); v = p[2] === 'rueckfall' ? pRueckfall(it) : t ? pVersuch(it, t) : pVerzicht(it); }
+  else if (it?.type === 'verzicht') { const t = p[2] === 'v' && it.tries.find(x => x.id === p[3]); v = p[2] === 'rueckfall' ? pRueckfall(it) : p[2] === 'neustart' ? pNeustart(it) : t ? pVersuch(it, t) : pVerzicht(it); }
   else if (it) { const l = p[2] === 'e' && it.log.find(x => x.id === p[3]); v = p[2] === 'neu' ? pEintrag(it) : l ? pEintrag(it, l) : pSport(it); }
   else v = pHeute();
   $app.replaceChildren(...v.filter(Boolean));
 }
-addEventListener('hashchange', () => { showAll = false; render(); scrollTo(0, 0); });
-/* Nach Mitternacht oder Rückkehr in die App die Tage neu zählen (nicht mitten im Formular). */
-let shownDay = today();
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden || shownDay === today()) return;
-  shownDay = today(); if (!$app.querySelector('main input')) render();
-});
+addEventListener('hashchange', () => { showAll = false; listN = 0; render(); scrollTo(0, 0); });
+/* Zähler aktuell halten: jede Minute und bei Rückkehr in die App, aber nie mitten in einem Formular. */
+let shown = '';
+const stand = () => today() + V().map(i => dauer(vInfo(i).n) + (vInfo(i).n < 1 ? parts(vInfo(i).n)[2] : '')).join();
+function refresh() {
+  if (document.hidden || $app.querySelector('main input') || document.querySelector('dialog')) return;
+  const s = stand(); if (s !== shown) { shown = s; again(); }
+}
+document.addEventListener('visibilitychange', refresh); setInterval(refresh, 30000);
 
 (async () => {
   try {
     const s = await kvGet('state'), m = await kvGet('meta');
     if (s) S = s; if (m) M = m;
+    if ((S.format || 1) < 2) { // ab Version 1.2 mit Uhrzeit
+      if (S.items.length) await kvSet({ vorVersion12: S });
+      S = { format: FORMAT, items: S.items.map(i => i.type === 'verzicht' ? { ...i, tries: i.tries.map(t => ({ ...t, start: toDT(t.start), end: t.end && toDT(t.end) })) } : i) };
+      if (S.items.length) await save();
+    }
   } catch (e) {
     $app.replaceChildren(h('main', null, h('h1', null, 'Speicher nicht verfügbar'), h('p', null, 'Die App kann hier nichts speichern. Bitte öffne sie in Chrome und nicht im Inkognito-Modus.')));
     return;

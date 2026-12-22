@@ -4,7 +4,7 @@ Eine kleine Web-App, um Verzicht (zum Beispiel Kaffee) und Sport (zum Beispiel L
 
 ## Bedienung
 
-- **Verzicht:** Über das Plus anlegen. Die App zählt die Tage. Bei einem Rückfall „Rückfall eintragen“ antippen. Jeder Versuch bleibt als Balken stehen und lässt sich durch Antippen ändern.
+- **Verzicht:** Über das Plus anlegen. Die App zählt Tage und Stunden. Die Kurve steigt, solange man durchhält, und fällt beim Rückfall auf 0. Bei einem Rückfall „Rückfall eintragen“ antippen. Jeder Versuch lässt sich unter „Einzelne Versuche“ ändern.
 - **Sport:** Über das Plus anlegen und auswählen, was gemessen wird (Anzahl, Dauer, Strecke, Gewicht). Training mit Sätzen oder Stoppuhr eintragen. Diagramme gibt es nach Einheiten, Wochen und Monaten.
 - **Daten aus Sober Time:** werden außerhalb der App in eine Sicherungsdatei umgewandelt und über „Wiederherstellen“ → „Hinzufügen“ geladen. Diese Datei gehört nie in dieses Repository.
 - **Sicherung:** Schild-Symbol auf der Seite „Heute“. Dort lässt sich sichern und wiederherstellen.
@@ -19,11 +19,13 @@ Eine kleine Web-App, um Verzicht (zum Beispiel Kaffee) und Sport (zum Beispiel L
 
 ## Grenzen
 
-- Die App zählt ganze Kalendertage, keine Stunden.
+- Einträge aus Versionen vor 1.2 hatten keine Uhrzeit. Für sie wird 12 Uhr angenommen, für den Tag der Umstellung 0 Uhr.
 - „Reduzieren“ (zum Beispiel höchstens eine Tasse am Tag) gibt es noch nicht.
 - Sie ersetzt keine ärztliche Hilfe bei Abhängigkeit.
 
 ## Stand
+
+Version 1.2 vom 22. Dezember 2026: Verlaufskurve statt Balken, Tage und Stunden beim Verzicht, Uhrzeit bei Rückfall und Neustart, Punktlinie mit Bestleistung beim Sport. Das Diagramm „Rückfälle pro Monat“ ist entfallen.
 
 Version 1.1 vom 22. Dezember 2026: Import mit „Hinzufügen“ statt nur „Ersetzen“, Diagramm „Rückfälle pro Monat“ und nur die letzten 10 Versuche bei vielen Einträgen.
 
